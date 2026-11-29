@@ -173,6 +173,9 @@ def format_human(findings, verdict, reasons):
     welcoming = checks.welcoming_signals(findings)
     if welcoming:
         lines.append(f"  welcoming: {', '.join(welcoming)}")
+    milestone = checks.milestone_summary(findings)
+    if milestone:
+        lines.append(f"  milestone: {milestone}")
     lines.append("")
     lines.append("why:")
     for reason in reasons:
@@ -320,6 +323,9 @@ def run_discover_web(limit, language, label, min_contributors, me):
         markers = "".join(
             f" [{m}]" for m in checks.friendly_labels(findings) + checks.welcoming_signals(findings)
         )
+        milestone = checks.milestone_summary(findings)
+        if milestone:
+            markers += f" [milestone: {milestone}]"
         ranked.append((points, updated_at, f"{owner}/{repo}#{number}", why, markers))
     if not ranked:
         out = "no GO candidates found live. Try again later or widen with --language/--label."
