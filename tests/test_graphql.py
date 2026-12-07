@@ -202,6 +202,31 @@ def test_raise_for_errors_rate_limited():
         )
 
 
+@pytest.mark.parametrize("payload", [None, [], 42, "unexpected"])
+def test_raise_for_errors_non_object_payload_fails_closed(payload):
+    # Issue #468: a non-object payload raised AttributeError on .get().
+    with pytest.raises(checks.TakenError, match="unexpected response"):
+        graphql._raise_for_errors(payload, "x")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"errors": [1]},
+        {"errors": True},
+        {"errors": "boom"},
+        {"errors": [{"type": 4999}]},
+        {"errors": [{"message": ["RATE_LIMITED"]}]},
+    ],
+)
+def test_raise_for_errors_malformed_entries_fail_closed(payload):
+    # Issue #468, found by fuzz/graphql_response_fuzzer.py: malformed
+    # entries raised AttributeError/TypeError instead of failing closed.
+    with pytest.raises(checks.TakenError, match="UNKNOWN") as excinfo:
+        graphql._raise_for_errors(payload, "x")
+    assert not isinstance(excinfo.value, checks.RateLimitError)
+
+
 # --- subprocess transport (path B) -----------------------------------------
 
 
@@ -229,6 +254,27 @@ def test_graphql_via_gh_errors_fail_closed():
     with mock.patch.object(subprocess, "run", return_value=_run_result(json.dumps(bad))):
         with pytest.raises(checks.TakenError):
             graphql.graphql_via_gh("query Q { x }", {})
+
+
+@pytest.mark.parametrize("stdout", ["null", "[]", "42"])
+def test_graphql_via_gh_non_object_payload_fails_closed(stdout):
+    with mock.patch.object(subprocess, "run", return_value=_run_result(stdout)):
+        with pytest.raises(checks.TakenError):
+            graphql.graphql_via_gh("query Q { x }", {})
+
+
+def test_graphql_cached_non_object_data_is_a_miss(monkeypatch, tmp_path):
+    # Issue #468: a cache file holding a payload whose `data` is not an
+    # object was served as a hit and crashed the caller; now it refetches.
+    monkeypatch.setenv("TAKEN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(checks, "_CACHE_ENABLED", True)
+    monkeypatch.setattr(checks, "_github_identity", lambda: 1)
+    checks._cache_write(graphql._cache_key_for("query Q { x }", {}), {"data": [1]})
+    checks._MEM_CACHE.clear()
+    payload = _payload()
+    with mock.patch.object(subprocess, "run", return_value=_run_result(json.dumps(payload))) as run:
+        assert graphql.graphql_via_gh("query Q { x }", {}) == payload
+    assert run.call_count == 1
 
 
 def test_graphql_via_gh_rate_limited_retries_then_raises():
@@ -338,6 +384,20 @@ def test_persistent_session_429_becomes_rate_limit_error():
     with mock.patch.object(http.client, "HTTPSConnection", _Conn429):
         sess = graphql.PersistentGraphQLSession(token_provider=lambda: "t")
         with pytest.raises(checks.RateLimitError):
+            sess.query("query Q { x }", {})
+
+
+@pytest.mark.parametrize("raw", [b'{"data": "\xff\xfe"}', b"null", b"[]"])
+def test_persistent_session_bad_body_fails_closed(raw):
+    # Issue #468: bytes that are not UTF-8 raised UnicodeDecodeError, and a
+    # non-object body raised AttributeError, instead of a TakenError.
+    class _ConnBad(_FakeConn):
+        def getresponse(self):
+            return _FakeResponse(200, raw)
+
+    with mock.patch.object(http.client, "HTTPSConnection", _ConnBad):
+        sess = graphql.PersistentGraphQLSession(token_provider=lambda: "t")
+        with pytest.raises(checks.TakenError):
             sess.query("query Q { x }", {})
 
 

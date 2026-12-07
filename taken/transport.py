@@ -432,7 +432,9 @@ def _note_graphql_rate_limit(block):
         with _graphql_rate_lock:
             _graphql_rate_state["remaining"] = int(remaining) if remaining is not None else None
             _graphql_rate_state["reset"] = reset
-    except (TypeError, ValueError, AttributeError):
+    # OverflowError: int() of a JSON number too big for a float (1e999).
+    # OSError: a naive resetAt far from now has no local time on Windows.
+    except (TypeError, ValueError, AttributeError, OverflowError, OSError):
         pass
 
 
@@ -511,7 +513,10 @@ def api_graphql(query, variables=None, timeout=DEFAULT_TIMEOUT):
         raise TransportError("GraphQL response was not JSON") from exc
     if not isinstance(payload, dict):
         raise TransportError("GraphQL response was not a JSON object")
-    rate_block = (payload.get("data") or {}).get("rateLimit")
+    data = payload.get("data")
+    # The caller checks `data`; a non-object here must not crash the
+    # rateLimit lookup before that check runs.
+    rate_block = data.get("rateLimit") if isinstance(data, dict) else None
     if isinstance(rate_block, dict):
         _note_graphql_rate_limit(rate_block)
     return status, payload

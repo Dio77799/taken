@@ -961,6 +961,23 @@ def clear_cache():
     return removed
 
 
+def _load_cache_file(key):
+    """Read one cache file; None when it is absent, unreadable, or malformed.
+
+    The file is local but not trusted to be well formed: a crash, a full
+    disk, or another writer can leave anything there. Only a JSON object
+    with a "data" key counts as an entry; anything else reads as a miss.
+    """
+    try:
+        with open(_cache_file(key), encoding="utf-8") as fh:
+            entry = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entry, dict) or "data" not in entry:
+        return None
+    return entry
+
+
 def _cache_read(key):
     key = _namespaced_key(key)
     if key is None:
@@ -968,12 +985,13 @@ def _cache_read(key):
     cached = _mem_get(key)
     if cached is not None:
         return cached
+    entry = _load_cache_file(key)
+    if entry is None:
+        return None
     try:
-        with open(_cache_file(key), encoding="utf-8") as fh:
-            entry = json.load(fh)
         if time.time() - entry["fetched_at"] > CACHE_TTL_SECONDS:
             return None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError, OverflowError):
         return None
     _mem_put(key, entry)
     return entry["data"]
@@ -994,11 +1012,7 @@ def _cache_entry(key):
     with _MEM_LOCK:
         entry = _MEM_CACHE.get(namespaced)
     if entry is None:
-        try:
-            with open(_cache_file(namespaced), encoding="utf-8") as fh:
-                entry = json.load(fh)
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+        entry = _load_cache_file(namespaced)
     return entry
 
 
@@ -1301,6 +1315,11 @@ def _gh_api_run_httpx(endpoint, params, paced, etag=None):
     is preserved for existing collaborators.
     """
     data, response_etag = _gh_api_run_httpx_impl(endpoint, params, paced, etag)
+    if not isinstance(data, (dict, list)):
+        # A JSON scalar (null, a number, a string) cannot carry an ETag.
+        # Return it as the subprocess path does, so the caller's
+        # _require_dict/_require_list fails closed with a TakenError.
+        return data
     result = _EtaggedList(data) if isinstance(data, list) else _EtaggedData(data)
     result.etag = response_etag
     return result

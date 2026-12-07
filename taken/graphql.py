@@ -203,15 +203,26 @@ def _raise_for_errors(payload, what):
     RATE_LIMITED becomes RateLimitError so the retry policy applies;
     anything else becomes TakenError naming the error type. Partial
     `data` alongside errors is treated as failure, never silently used.
+    A payload that is not a JSON object fails closed too.
     """
+    if not isinstance(payload, dict):
+        raise checks.TakenError(f"GitHub GraphQL query returned an unexpected response for {what}")
     errors = payload.get("errors") or []
     if not errors:
         return
+    if not isinstance(errors, list):
+        errors = [errors]
     kinds = []
     for err in errors:
-        kind = (err.get("type") or err.get("code") or "UNKNOWN").upper()
+        # A malformed entry still means the query failed: name it UNKNOWN.
+        if not isinstance(err, dict):
+            err = {}
+        kind = err.get("type") or err.get("code")
+        kind = kind.upper() if isinstance(kind, str) else "UNKNOWN"
+        message = err.get("message")
+        message = message if isinstance(message, str) else ""
         kinds.append(kind)
-        if _RATE_LIMITED_RE.search(kind) or _RATE_LIMITED_RE.search(err.get("message") or ""):
+        if _RATE_LIMITED_RE.search(kind) or _RATE_LIMITED_RE.search(message):
             raise checks.RateLimitError(
                 f"GitHub GraphQL rate limit hit for {what}. "
                 "Check `gh api rate_limit` for the reset time. No verdict was recorded."
@@ -232,7 +243,9 @@ def _cached_or_fetch(query, variables, fetcher):
         cache_start = time.perf_counter()
         cached = checks._cache_read(key)
         checks.record_phase("cache", time.perf_counter() - cache_start)
-        if cached is not None:
+        # A cache file is not trusted to be well formed: anything but a
+        # payload whose `data` is an object reads as a miss and is refetched.
+        if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
             checks.record_cache_result(True)
             return cached
         checks.record_cache_result(False)
@@ -485,7 +498,7 @@ class PersistentGraphQLSession:
             raise checks.TakenError(f"persistent GraphQL request failed: HTTP {resp.status}")
         try:
             return json.loads(raw.decode("utf-8"))
-        except json.JSONDecodeError:
+        except ValueError:  # JSONDecodeError, or UnicodeDecodeError on bytes that are not UTF-8
             raise checks.TakenError("persistent GraphQL response was not JSON") from None
 
     def query(self, query, variables):

@@ -223,6 +223,39 @@ def test_api_graphql_errors_array_passes_through(clean_env, monkeypatch):
     assert got["errors"][0]["type"] == "RATE_LIMITED"
 
 
+@pytest.mark.parametrize("body", ['{"data": [1]}', '{"data": "x"}', '{"data": 7}'])
+def test_api_graphql_non_object_data_fails_closed(clean_env, monkeypatch, body):
+    # Issue #468: a truthy non-object `data` crashed the rateLimit lookup
+    # with AttributeError; the caller's data check now reports it.
+    _install_fake_broker(monkeypatch, ["hsurr:test"])
+    _install_client(monkeypatch, lambda url, json, headers: _FakeResponse(200, body))
+    status, _payload = transport.api_graphql("query { viewer { login } }")
+    assert status == 200
+    with pytest.raises(checks.TakenError, match="unexpected response"):
+        graphql.graphql_via_httpx("query { viewer { login } }", {})
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        # Found by fuzz/graphql_response_fuzzer.py: 1e999 decodes to inf and
+        # int(inf) raised OverflowError.
+        '{"remaining": 91e999, "resetAt": "2026-01-01T00:00:00Z"}',
+        # A naive timestamp far from now: OSError on Windows.
+        '{"remaining": 5, "resetAt": "0001-01-01"}',
+    ],
+)
+def test_api_graphql_unusable_rate_limit_block_is_ignored(clean_env, monkeypatch, block):
+    # Issue #468: the rateLimit block is advisory; a value it cannot use is
+    # skipped instead of crashing the query.
+    body = '{"data": {"repository": {}, "rateLimit": ' + block + "}}"
+    _install_fake_broker(monkeypatch, ["hsurr:test"])
+    _install_client(monkeypatch, lambda url, json, headers: _FakeResponse(200, body))
+    status, payload = transport.api_graphql("query { viewer { login } }")
+    assert status == 200
+    assert payload["data"]["repository"] == {}
+
+
 def test_preemptive_sleep_graphql_triggers_on_low_points(clean_env, monkeypatch):
     import time as timemod
 

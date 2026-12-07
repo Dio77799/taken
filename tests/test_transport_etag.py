@@ -164,6 +164,18 @@ def test_impl_wrapper_preserves_json_arrays(monkeypatch, payload, etag):
     assert result.etag == etag
 
 
+@pytest.mark.parametrize("body", ["null", "42", '"unexpected"', '"ab"'])
+def test_impl_wrapper_passes_json_scalars_through(monkeypatch, cache_env, httpx_env, body):
+    # Issue #468: a JSON scalar raised TypeError/ValueError while being
+    # wrapped for its ETag. It now comes back as on the subprocess path,
+    # and the caller's shape check fails closed.
+    responses = [(200, body, {"etag": '"e1"'})] * 2
+    monkeypatch.setattr(transport, "api_get", _fake_api_get(responses))
+    assert checks._gh_api_run_httpx("repos/o/r", None, paced=False) == json.loads(body)
+    with pytest.raises(checks.TakenError, match="unexpected response"):
+        checks._require_dict(checks.gh_api("repos/o/r"), "repos/o/r")
+
+
 @pytest.mark.parametrize("payload", [{"v": 1}, [], [{"id": 1, "labels": ["bug"]}]])
 @pytest.mark.parametrize("replacement_etag", ['"e2"', None])
 def test_gh_api_preserves_payload_through_revalidation(
@@ -248,6 +260,29 @@ def test_cache_entry_backward_compatible_no_etag_key(cache_env, tmp_path):
     cache_file.write_text(json.dumps(entry))
     checks._MEM_CACHE.clear()
     assert checks._cache_entry(key).get("etag") is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[]",
+        "null",
+        '"x"',
+        '{"fetched_at": 4102444800}',
+        '{"fetched_at": 1' + "0" * 400 + ', "data": {"v": 1}}',
+    ],
+)
+def test_malformed_cache_file_is_a_miss(cache_env, httpx_env, tmp_path, monkeypatch, content):
+    # Issue #468, found by fuzz/cache_load_fuzzer.py: a cache file that is
+    # not an object with "data" raised KeyError/AttributeError (and a huge
+    # fetched_at raised OverflowError) instead of reading as a miss.
+    key = checks._cache_key("repos/octo/repo", None)
+    checks._cache_write(key, {"v": 1}, etag='"e1"')
+    _cache_file_for(tmp_path).write_text(content)
+    checks._MEM_CACHE.clear()
+    assert checks._cache_read(key) is None
+    monkeypatch.setattr(transport, "api_get", _fake_api_get([(200, '{"v": 2}', {})]))
+    assert checks.gh_api("repos/octo/repo") == {"v": 2}
 
 
 # --- gh_api end to end (hermetic) --------------------------------------------
