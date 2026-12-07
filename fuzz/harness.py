@@ -22,6 +22,8 @@ import subprocess
 import tempfile
 import time
 
+import httpx
+
 from taken import checks, graphql, transport
 
 # Variables for the GraphQL issue query. Fixed so the cache key is stable.
@@ -70,12 +72,16 @@ class _FakeClient:
     """Stands in for the pooled httpx.Client in taken/transport.py."""
 
     def get(self, url, params=None, headers=None, timeout=None):
+        # Build the real request (no network): httpx validates the URL,
+        # params and headers here, as the pooled client would.
+        httpx.Request("GET", url, params=params, headers=headers)
         if headers and "If-None-Match" in headers and STATE.status == 304:
             return _FakeResponse(304, "", dict(STATE.headers))
         status = 200 if STATE.status == 304 else STATE.status
         return _FakeResponse(status, STATE.body, dict(STATE.headers))
 
     def post(self, url, json=None, headers=None, timeout=None):
+        httpx.Request("POST", url, json=json, headers=headers)
         return _FakeResponse(STATE.status, STATE.body, dict(STATE.headers))
 
 
@@ -128,6 +134,7 @@ def _reset(body_bytes):
     STATE.raw = body_bytes
     STATE.body = body_bytes.decode("utf-8", "replace")
     STATE.headers = {}
+    STATE.use_httpx = False
     STATE.status = 200
     STATE.returncode = 0
 

@@ -975,6 +975,11 @@ def _load_cache_file(key):
         return None
     if not isinstance(entry, dict) or "data" not in entry:
         return None
+    # The ETag goes back out as an If-None-Match header, which must be an
+    # ASCII string: anything else would crash the conditional request.
+    etag = entry.get("etag")
+    if etag is not None and not (isinstance(etag, str) and etag.isascii()):
+        return None
     return entry
 
 

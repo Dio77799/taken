@@ -285,6 +285,23 @@ def test_malformed_cache_file_is_a_miss(cache_env, httpx_env, tmp_path, monkeypa
     assert checks.gh_api("repos/octo/repo") == {"v": 2}
 
 
+@pytest.mark.parametrize("etag", [5, ["e1"], "café"])
+def test_cache_file_with_unusable_etag_is_a_miss(cache_env, httpx_env, tmp_path, monkeypatch, etag):
+    # Issue #468: a cached ETag goes back out as If-None-Match. A number
+    # made httpx raise TypeError and a non-ASCII string UnicodeEncodeError;
+    # such an entry is now invalid and the request goes out unconditional.
+    key = checks._cache_key("repos/octo/repo", None)
+    checks._cache_write(key, {"v": 1}, etag='"e1"')
+    content = json.dumps({"fetched_at": 0, "data": {"v": 1}, "etag": etag})
+    _cache_file_for(tmp_path).write_text(content)
+    checks._MEM_CACHE.clear()
+    assert checks._cache_entry(key) is None
+    seen = {}
+    monkeypatch.setattr(transport, "api_get", _fake_api_get([(200, '{"v": 2}', {})], seen))
+    assert checks.gh_api("repos/octo/repo") == {"v": 2}
+    assert seen["etag"] is None
+
+
 # --- gh_api end to end (hermetic) --------------------------------------------
 
 
