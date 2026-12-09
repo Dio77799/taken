@@ -509,7 +509,7 @@ def api_graphql(query, variables=None, timeout=DEFAULT_TIMEOUT):
         raise TransportError(f"GraphQL query failed: HTTP {status}")
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise TransportError("GraphQL response was not JSON") from exc
     if not isinstance(payload, dict):
         raise TransportError("GraphQL response was not a JSON object")

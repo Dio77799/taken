@@ -971,7 +971,7 @@ def _load_cache_file(key):
     try:
         with open(_cache_file(key), encoding="utf-8") as fh:
             entry = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(entry, dict) or "data" not in entry:
         return None
@@ -1186,7 +1186,7 @@ def _gh_api_run(cmd, endpoint, paced):
     record_bytes(len((proc.stdout or "").encode("utf-8")))
     try:
         data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         raise TakenError(f"`gh api {endpoint}` did not return JSON") from None
     return data
 
@@ -1393,7 +1393,7 @@ def _gh_api_run_httpx_impl(endpoint, params, paced, etag=None):
     record_bytes(len(body.encode("utf-8")))
     try:
         data = json.loads(body)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         raise TakenError(f"`gh api {endpoint}` did not return JSON") from None
     return data, headers.get("etag")
 

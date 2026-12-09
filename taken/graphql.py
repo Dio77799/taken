@@ -287,7 +287,7 @@ def _run_gql_attempt(cmd):
     checks.record_bytes(len((proc.stdout or "").encode("utf-8")))
     try:
         payload = json.loads(proc.stdout or "{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         payload = {}
     if isinstance(payload, dict) and payload.get("errors"):
         _raise_for_errors(payload, _ISSUE_QUERY_LABEL)
@@ -498,7 +498,9 @@ class PersistentGraphQLSession:
             raise checks.TakenError(f"persistent GraphQL request failed: HTTP {resp.status}")
         try:
             return json.loads(raw.decode("utf-8"))
-        except ValueError:  # JSONDecodeError, or UnicodeDecodeError on bytes that are not UTF-8
+        # JSONDecodeError, UnicodeDecodeError on bytes that are not UTF-8,
+        # or RecursionError on a body nested too deep to decode.
+        except (ValueError, RecursionError):
             raise checks.TakenError("persistent GraphQL response was not JSON") from None
 
     def query(self, query, variables):
