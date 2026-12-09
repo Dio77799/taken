@@ -173,7 +173,12 @@ def _web_gh_api(endpoint, params=None):
     if rate is not None and not endpoint.lstrip("/").startswith("search/"):
         _budget.update(rate)
     if status == 200:
-        return json.loads(text)
+        try:
+            return json.loads(text)
+        except (ValueError, RecursionError):
+            # A proxy or captive portal page, or a body nested too deep to
+            # decode: fail like any other bad response, not with a traceback.
+            raise checks.TakenError(f"GitHub API response for {endpoint} was not JSON") from None
     if status == 404:
         raise checks.NotFoundError(f"not found: {endpoint}")
     if status == 403:

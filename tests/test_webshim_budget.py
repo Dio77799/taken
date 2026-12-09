@@ -224,3 +224,16 @@ def test_rate_limited_error_gives_reset_and_cli(monkeypatch, webshim):
     assert "resets in" in message
     assert "gh auth login" in message
     assert state(webshim)["remaining"] == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["<html>busy</html>", "[" * 100_000 + "]" * 100_000],
+    ids=["html", "too-deep"],
+)
+def test_body_that_is_not_json_is_a_taken_error(monkeypatch, webshim, body):
+    monkeypatch.setattr(webshim, "_http_get", lambda url: (200, body, None))
+    with pytest.raises(webshim.checks.TakenError, match="was not JSON"):
+        webshim._web_gh_api("repos/octo/repo")
+    out = webshim.run_command("taken octo/repo#7")
+    assert out.startswith("error: GitHub API response for repos/octo/repo")
