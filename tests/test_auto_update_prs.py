@@ -9,6 +9,7 @@ update-branch PUT, and no failure mode may pass silently.
 import importlib.util
 import io
 import json
+import re
 import urllib.error
 from pathlib import Path
 
@@ -254,3 +255,22 @@ def test_summary_written_to_step_summary(monkeypatch, tmp_path):
     text = step_file.read_text()
     assert "Auto-update PR branches" in text
     assert "done: 0 PR branch(es) updated" in text
+
+
+WORKFLOW = SCRIPT.parent / "auto-update-prs.yml"
+
+
+def test_update_job_grants_the_writes_update_branch_needs():
+    """update-branch needs pull-requests: write and contents: write (#606).
+
+    With pull-requests: read every PUT got 403 "Resource not accessible
+    by integration" and the run still passed, so pin both grants here.
+    """
+    content = WORKFLOW.read_text(encoding="utf-8")
+    job = re.search(r"\n  update:\n(.*?)(?=\n  [a-zA-Z0-9_-]+:\n|\Z)", content, re.DOTALL)
+    assert job, "update job not found in auto-update-prs.yml"
+    block = re.search(r"\n    permissions:\n((?:      [^\n]*\n)+)", job.group(1))
+    assert block, "update job has no permissions block"
+    grants = dict(re.findall(r"^      ([a-z-]+):\s*(\S+)", block.group(1), re.MULTILINE))
+    assert grants.get("contents") == "write"
+    assert grants.get("pull-requests") == "write"

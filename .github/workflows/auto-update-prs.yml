@@ -9,11 +9,13 @@ permissions: {}
 jobs:
   update:
     runs-on: ubuntu-latest
-    # Least privilege for auto_update_prs.py: update-branch pushes to PR
-    # branches (contents: write); listing PRs only reads (was write).
+    # Least privilege for auto_update_prs.py: the update-branch call is a
+    # pull requests write (read gets 403 "Resource not accessible by
+    # integration", #606), and the merge it makes pushes to the PR branch
+    # (contents: write). Listing PRs only reads, so no other grant is needed.
     permissions:
       contents: write
-      pull-requests: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Update stale PR branches
