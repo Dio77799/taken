@@ -134,6 +134,13 @@ def build_parser():
         help="discover: only consider repos in this language.",
     )
     parser.add_argument(
+        "--topic",
+        metavar="TOPIC",
+        default=None,
+        help="discover: only consider repos carrying this GitHub topic "
+        f"(searches up to {discover.TOPIC_REPO_LIMIT} matching repos, then their issues).",
+    )
+    parser.add_argument(
         "--min-contributors",
         type=_non_negative_int,
         default=0,
@@ -433,6 +440,11 @@ def _run_discover_command(parser, args):
             discover.check_language(args.language)
         except ValueError as exc:
             parser.error(f"argument --language: {exc}")
+    if args.topic is not None:
+        try:
+            discover.check_topic(args.topic)
+        except ValueError as exc:
+            parser.error(f"argument --topic: {exc}")
     if args.jobs < 1:
         # Usage error: exit 3 before _run_with_stats so the budget identity
         # probe (a gh call) never fires, as for unparseable targets.
@@ -580,6 +592,7 @@ def _discover_options(args, bar):
         limit=_effective_limit(args, 20),
         language=args.language,
         label=args.label,
+        topic=args.topic,
         min_contributors=args.min_contributors,
         me=args.me,
         jobs=args.jobs,
