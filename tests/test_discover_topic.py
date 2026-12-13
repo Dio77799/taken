@@ -82,7 +82,7 @@ def make_topic_fake(repo_response, issues_by_repo, calls, fail_repo=None):
 
 
 def test_build_repo_query():
-    assert discover.build_repo_query("game") == "topic:game"
+    assert discover.build_repo_query("game", labels=["bug"]) == "topic:game"
     assert (
         discover.build_repo_query("game", language="python", labels=[GFI])
         == "topic:game language:python good-first-issues:>0"
@@ -92,12 +92,30 @@ def test_build_repo_query():
         == "topic:game help-wanted-issues:>0"
     )
     assert (
-        discover.build_repo_query("game", language="Jupyter Notebook")
+        discover.build_repo_query("game", language="Jupyter Notebook", labels="bug")
         == 'topic:game language:"Jupyter Notebook"'
     )
-    # No repo counter for other labels, nor for the default OR'd label set.
+    # No repo counter for labels repo search cannot count.
     assert discover.build_repo_query("game", labels=["beginner friendly"]) == "topic:game"
-    assert discover.build_repo_query("game", labels=discover.SEARCH_LABELS) == "topic:game"
+    assert discover.build_repo_query("game", labels=[GFI, "bug"]) == "topic:game"
+
+
+def test_default_labels_use_the_good_first_issue_counter():
+    # Without --label the repo search must still skip repos with no beginner
+    # issues; sorted by updated it filled the cap with repos that had none.
+    for labels in (None, discover.SEARCH_LABELS):
+        assert discover.build_repo_query("python", labels=labels) == (
+            "topic:python good-first-issues:>0"
+        )
+        assert discover.topic_repo_sort(labels) == "help-wanted-issues"
+
+
+def test_repo_sort_follows_the_counter():
+    assert discover.topic_repo_sort([GFI]) == "help-wanted-issues"
+    assert discover.topic_repo_sort("help wanted") == "help-wanted-issues"
+    # No counter: stars, never updated.
+    assert discover.topic_repo_sort(["bug"]) == "stars"
+    assert discover.topic_repo_sort(["beginner friendly"]) == "stars"
 
 
 def test_build_query_adds_repo_qualifiers():
@@ -125,6 +143,44 @@ def test_cli_rejects_a_bad_topic_before_any_search(monkeypatch, capsys):
         main(["--discover", "--topic", "game repo:evil/x"])
     assert exc.value.code == 3
     assert "argument --topic:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("label", "repo_query", "sort"),
+    [
+        (None, "topic:python good-first-issues:>0", "help-wanted-issues"),
+        ("bug", "topic:python", "stars"),
+    ],
+)
+def test_discover_repo_search_query_and_sort(monkeypatch, label, repo_query, sort):
+    calls = []
+    fake = make_topic_fake(repo_search_response(["octo/repo"]), {}, calls)
+    monkeypatch.setattr(checks, "gh_api", fake)
+    discover.discover(discover.DiscoverOptions(jobs=1, label=label, topic="python"))
+    assert calls[0][0] == "search/repositories"
+    assert calls[0][1]["q"] == repo_query
+    assert calls[0][1]["sort"] == sort
+
+
+def test_cli_lowercases_the_topic(monkeypatch, capsys):
+    calls = []
+    fake = make_topic_fake(repo_search_response(["octo/repo"]), {}, calls)
+    monkeypatch.setattr(checks, "gh_api", fake)
+    assert main(["--discover", "--topic", "Python", "--no-progress"]) == 0
+    assert calls[0][1]["q"] == "topic:python good-first-issues:>0"
+    # The library path lowercases too.
+    calls.clear()
+    discover.discover(discover.DiscoverOptions(jobs=1, topic="GAME"))
+    assert calls[0][1]["q"] == "topic:game good-first-issues:>0"
+
+
+def test_cli_says_when_no_repo_has_the_topic(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(checks, "gh_api", make_topic_fake(repo_search_response([]), {}, calls))
+    assert main(["--discover", "--topic", "no-such-topic", "--no-progress"]) == 0
+    err = capsys.readouterr().err
+    assert "no repositories match the topic" in err
+    assert "no candidates passed verification" not in err
 
 
 def test_topic_searches_repos_first_then_their_issues(monkeypatch):
@@ -283,7 +339,7 @@ def test_cli_topic_reports_both_searches(monkeypatch, capsys):
         {
             "q": "topic:game good-first-issues:>0",
             "per_page": str(discover.TOPIC_REPO_LIMIT),
-            "sort": "updated",
+            "sort": "help-wanted-issues",
             "order": "desc",
         },
     )

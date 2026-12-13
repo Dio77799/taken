@@ -161,11 +161,13 @@ To stay inside one domain, add `--topic` with a GitHub topic:
     taken --discover --topic game --label "good first issue"
 
 GitHub's issue search ignores `topic:`, so discover first searches
-repositories carrying the topic (with `--language` when given, and only repos
-that have open `good first issue` or `help wanted` issues when that is the
-label), keeps the 20 most recently updated, then searches their issues. That
-is one repository search plus two issue searches, paced like every other
-search.
+repositories carrying the topic (with `--language` when given), keeps 20, then
+searches their issues. Without `--label`, or with `good first issue` or
+`help wanted`, only repos with open issues under that label count, the ones
+with the most open `help wanted` issues first; with any other label, the most
+starred repos come first. That is one repository search plus two issue
+searches, paced like every other search. The topic is matched in lowercase,
+like GitHub does.
 
 Before verifying, discover checks your rate limit. When the pool may need more
 calls than you have left, it prints a warning to stderr with the estimate, the

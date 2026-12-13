@@ -32,8 +32,18 @@ SEARCH_MAX_PER_PAGE = 100
 TOPIC_REPO_LIMIT = 20
 TOPIC_REPOS_PER_SEARCH = 10
 # Repo search counts open issues under these two labels, so when the label
-# is one of them the repo set skips repos that have none.
+# is one of them the repo set skips repos that have none. The default label
+# set uses the good first issue counter: one repo search, and every repo kept
+# has at least one beginner issue open.
 TOPIC_LABEL_COUNTS = {"good first issue": "good-first-issues", "help wanted": "help-wanted-issues"}
+TOPIC_DEFAULT_COUNTER = "good-first-issues"
+# Repo sort order. With a counter, repos with the most open help wanted
+# issues come first: in live runs on the python, game and cli topics it
+# found the most candidates of updated, stars and help-wanted-issues in 8 of
+# 9 cases. Without one (any other label), stars: sorting by updated fills
+# the capped set with fresh repos that have no matching issues at all.
+TOPIC_SORT_WITH_COUNTER = "help-wanted-issues"
+TOPIC_SORT_WITHOUT_COUNTER = "stars"
 # GitHub topics: lowercase letters, digits and hyphens, at most 50 chars.
 _TOPIC_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,49}")
 # owner/name as GitHub allows them, so a repo: qualifier holds nothing else.
@@ -229,24 +239,45 @@ def _language_part(language):
     return f"language:{lang_part}"
 
 
+def topic_label_counter(labels=None):
+    """The repo search issue counter for these labels, or None.
+
+    None or the default label set (SEARCH_LABELS) map to
+    TOPIC_DEFAULT_COUNTER; a single label repo search can count maps to its
+    counter; any other label has none.
+    """
+    if isinstance(labels, str):
+        labels = [labels]
+    if not labels or list(labels) == SEARCH_LABELS:
+        return TOPIC_DEFAULT_COUNTER
+    if len(labels) == 1:
+        return TOPIC_LABEL_COUNTS.get(labels[0].strip().lower())
+    return None
+
+
+def topic_repo_sort(labels=None):
+    """The search/repositories sort for these labels (see TOPIC_SORT_*)."""
+    if topic_label_counter(labels):
+        return TOPIC_SORT_WITH_COUNTER
+    return TOPIC_SORT_WITHOUT_COUNTER
+
+
 def build_repo_query(topic, language=None, labels=None):
     """Build the search/repositories query for --topic (issue #169).
 
-    Issue search ignores topic:, repository search honors it. When the only
-    label is one repo search can count (TOPIC_LABEL_COUNTS), the query also
-    asks for at least one open issue under it, so the capped repo set is
-    not spent on repos with nothing to offer.
+    Issue search ignores topic:, repository search honors it. When repo
+    search can count issues for the labels (topic_label_counter), the query
+    also asks for at least one open issue under that counter, so the capped
+    repo set is not spent on repos with nothing to offer. None means the
+    default label set.
     """
     check_topic(topic)
     parts = [f"topic:{topic}"]
     if language:
         parts.append(_language_part(language))
-    if isinstance(labels, str):
-        labels = [labels]
-    if labels and len(labels) == 1:
-        counter = TOPIC_LABEL_COUNTS.get(labels[0].strip().lower())
-        if counter:
-            parts.append(f"{counter}:>0")
+    counter = topic_label_counter(labels)
+    if counter:
+        parts.append(f"{counter}:>0")
     return " ".join(parts)
 
 
@@ -487,12 +518,24 @@ class DiscoverResults(list):
     search_errors: [(label, error)] for label searches that failed during
     the per-label fallback; empty when the combined search succeeded, so
     callers can tell "partial results" apart from "everything worked".
+    topic_repos: how many repos the --topic repo search kept (None when no
+        topic was given), so callers can tell "no repo has this topic" apart
+        from "no issue passed verification".
     """
 
     def __init__(
-        self, items=(), *, errors=0, total=0, verified=0, search_errors=(), truncated=False
+        self,
+        items=(),
+        *,
+        errors=0,
+        total=0,
+        verified=0,
+        search_errors=(),
+        truncated=False,
+        topic_repos=None,
     ):
         super().__init__(items)
+        self.topic_repos = topic_repos
         self.errors = errors
         self.total = total
         self.verified = verified
@@ -525,6 +568,7 @@ def _pool_from_items(items, seen, limit):
 
 class _CandidatePool(list):
     truncated = False
+    topic_repos = None
 
 
 def _collect_candidates(labels, language, updated_after):
@@ -620,13 +664,14 @@ def _search_topic_repos(topic, language, labels):
 
     One search/repositories call through checks.gh_api, so it waits on the
     same search pace as the issue searches. At most TOPIC_REPO_LIMIT repos,
-    most recently updated first. truncated is True when the API reported
+    in topic_repo_sort() order. truncated is True when the API reported
     more repos than the cap kept.
     """
     query = build_repo_query(topic, language=language, labels=labels)
+    sort = topic_repo_sort(labels)
     data = checks.gh_api(
         "search/repositories",
-        {"q": query, "per_page": str(TOPIC_REPO_LIMIT), "sort": "updated", "order": "desc"},
+        {"q": query, "per_page": str(TOPIC_REPO_LIMIT), "sort": sort, "order": "desc"},
     )
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -658,6 +703,7 @@ def _collect_topic_candidates(labels, language, updated_after, topic):
     searched = [(f"topic:{topic}", len(repos), repo_total)]
     candidates = _CandidatePool()
     candidates.truncated = repos_truncated
+    candidates.topic_repos = len(repos)
     if not repos:
         return candidates, searched, []
     label_text = ", ".join(labels)
@@ -918,8 +964,9 @@ def discover(options=None):
     updated_after = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
     labels = [options.label] if options.label else SEARCH_LABELS
     if options.topic:
+        # GitHub topics are lowercase and topic search ignores case.
         candidates, searched, search_errors = _collect_topic_candidates(
-            labels, options.language, updated_after, options.topic
+            labels, options.language, updated_after, options.topic.lower()
         )
     else:
         candidates, searched, search_errors = _collect_candidates(
@@ -943,6 +990,7 @@ def discover(options=None):
             verified=0,
             search_errors=search_errors,
             truncated=search_limited or total > 0,
+            topic_repos=getattr(candidates, "topic_repos", None),
         )
     if options.on_budget_warning is not None and candidates:
         for message in budget_warnings(checks.rate_limit_snapshot(), candidates, options.mode):
@@ -964,6 +1012,7 @@ def discover(options=None):
         total=total,
         verified=verified,
         search_errors=search_errors,
+        topic_repos=getattr(candidates, "topic_repos", None),
         truncated=(
             search_limited
             or verifier.stopped_early

@@ -441,6 +441,8 @@ def _run_discover_command(parser, args):
         except ValueError as exc:
             parser.error(f"argument --language: {exc}")
     if args.topic is not None:
+        # GitHub topics are lowercase; topic search ignores case.
+        args.topic = args.topic.lower()
         try:
             discover.check_topic(args.topic)
         except ValueError as exc:
@@ -616,6 +618,15 @@ def _warn_search_errors(results):
 
 def _report_no_candidates(results):
     """Explain an empty candidate list; exit 3 when everything errored."""
+    if getattr(results, "topic_repos", None) == 0:
+        # The repo search came back empty: say so instead of blaming
+        # verification, which never ran.
+        print(
+            "no candidates: no repositories match the topic with the given "
+            "--language and label (check the topic name at https://github.com/topics)",
+            file=sys.stderr,
+        )
+        return 0
     errors = getattr(results, "errors", 0)
     total = getattr(results, "total", 0)
     if errors and errors == total:
