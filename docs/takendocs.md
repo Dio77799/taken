@@ -9,8 +9,8 @@ Auto-generated CLI reference for `taken`. Regenerate with
 
 ```text
 usage: taken [-h] [--file PATH] [--limit N] [--label LABEL] [--discover]
-             [--language LANG] [--min-contributors N] [--jobs N]
-             [--no-progress] [--allocation {bandit,recency}]
+             [--language LANG] [--topic TOPIC] [--min-contributors N]
+             [--jobs N] [--no-progress] [--allocation {bandit,recency}]
              [--explore-floor P] [--health] [--claim-wait-days N]
              [--pr-stale-days N] [--gfi-stale-days N] [--json] [--utc]
              [--verbose] [--debug] [--me LOGIN] [--no-cache] [--clear-cache]
@@ -37,6 +37,9 @@ options:
   --discover            discover top candidates via GitHub issue search,
                         verified and ranked.
   --language LANG       discover: only consider repos in this language.
+  --topic TOPIC         discover: only consider repos carrying this GitHub
+                        topic (searches up to 20 matching repos, then their
+                        issues).
   --min-contributors N  discover: only consider repos with at least N
                         contributors in the last 90 days.
   --jobs N              discover: verify candidates with N parallel workers

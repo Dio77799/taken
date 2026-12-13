@@ -10,6 +10,7 @@ anywhere. No aggregator filters on that.
 import concurrent.futures
 import dataclasses
 import random
+import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +23,31 @@ SEARCH_LABELS = ["good first issue", "good-first-issue", "beginner friendly", "h
 SEARCH_PER_PAGE = 50
 # GitHub's search API returns at most 100 rows per page.
 SEARCH_MAX_PER_PAGE = 100
+# --topic (issue #169): issue search does not filter on repo topics, so the
+# repos carrying the topic come first from search/repositories, then their
+# issues from search/issues through repo: qualifiers. The repo set stays
+# small so the extra searches stay bounded: one repo search plus at most
+# TOPIC_REPO_LIMIT / TOPIC_REPOS_PER_SEARCH issue searches, each paced by
+# checks.gh_api like every other search call.
+TOPIC_REPO_LIMIT = 20
+TOPIC_REPOS_PER_SEARCH = 10
+# Repo search counts open issues under these two labels, so when the label
+# is one of them the repo set skips repos that have none. The default label
+# set uses the good first issue counter: one repo search, and every repo kept
+# has at least one beginner issue open.
+TOPIC_LABEL_COUNTS = {"good first issue": "good-first-issues", "help wanted": "help-wanted-issues"}
+TOPIC_DEFAULT_COUNTER = "good-first-issues"
+# Repo sort order. With a counter, repos with the most open help wanted
+# issues come first: in live runs on the python, game and cli topics it
+# found the most candidates of updated, stars and help-wanted-issues in 8 of
+# 9 cases. Without one (any other label), stars: sorting by updated fills
+# the capped set with fresh repos that have no matching issues at all.
+TOPIC_SORT_WITH_COUNTER = "help-wanted-issues"
+TOPIC_SORT_WITHOUT_COUNTER = "stars"
+# GitHub topics: lowercase letters, digits and hyphens, at most 50 chars.
+_TOPIC_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,49}")
+# owner/name as GitHub allows them, so a repo: qualifier holds nothing else.
+_REPO_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # Baseline verify-pool size; the authenticated budget tier raises it
 # (see taken/budget.py).
 VERIFY_POOL = 40
@@ -76,6 +102,8 @@ class DiscoverOptions:
         verification starts, once per rate-limit budget that looks too
         small for the verify pool (issue #156). The run goes ahead either
         way. discover only fetches `rate_limit` when this is set.
+    topic: only consider repositories carrying this GitHub topic (None: no
+        filter). Searches repos first, then their issues (issue #169).
     """
 
     limit: int = 10
@@ -91,6 +119,7 @@ class DiscoverOptions:
     allocation: str = "bandit"
     explore_floor: float = 0.15
     on_budget_warning: Callable | None = None
+    topic: str | None = None
 
 
 def _uses_graphql(mode):
@@ -191,7 +220,69 @@ def check_language(language):
         )
 
 
-def build_query(labels, language=None, updated_after=None):
+def check_topic(topic):
+    """Raise ValueError if `topic` is not a GitHub topic name.
+
+    Topics are lowercase letters, digits and hyphens, so anything else
+    (a space, a quote, a colon) could only smuggle extra query syntax into
+    the topic: qualifier.
+    """
+    if not _TOPIC_RE.fullmatch(topic):
+        raise ValueError(
+            f"topic {topic!r} is not a GitHub topic "
+            "(lowercase letters, digits and hyphens, at most 50 characters)"
+        )
+
+
+def _language_part(language):
+    check_language(language)
+    lang_part = f'"{language}"' if any(char.isspace() for char in language) else language
+    return f"language:{lang_part}"
+
+
+def topic_label_counter(labels=None):
+    """The repo search issue counter for these labels, or None.
+
+    None or the default label set (SEARCH_LABELS) map to
+    TOPIC_DEFAULT_COUNTER; a single label repo search can count maps to its
+    counter; any other label has none.
+    """
+    if isinstance(labels, str):
+        labels = [labels]
+    if not labels or list(labels) == SEARCH_LABELS:
+        return TOPIC_DEFAULT_COUNTER
+    if len(labels) == 1:
+        return TOPIC_LABEL_COUNTS.get(labels[0].strip().lower())
+    return None
+
+
+def topic_repo_sort(labels=None):
+    """The search/repositories sort for these labels (see TOPIC_SORT_*)."""
+    if topic_label_counter(labels):
+        return TOPIC_SORT_WITH_COUNTER
+    return TOPIC_SORT_WITHOUT_COUNTER
+
+
+def build_repo_query(topic, language=None, labels=None):
+    """Build the search/repositories query for --topic (issue #169).
+
+    Issue search ignores topic:, repository search honors it. When repo
+    search can count issues for the labels (topic_label_counter), the query
+    also asks for at least one open issue under that counter, so the capped
+    repo set is not spent on repos with nothing to offer. None means the
+    default label set.
+    """
+    check_topic(topic)
+    parts = [f"topic:{topic}"]
+    if language:
+        parts.append(_language_part(language))
+    counter = topic_label_counter(labels)
+    if counter:
+        parts.append(f"{counter}:>0")
+    return " ".join(parts)
+
+
+def build_query(labels, language=None, updated_after=None, repos=None):
     """Build a search/issues query matching any of the given labels.
 
     Accepts a single label string or a list. Multiple labels are OR'd with
@@ -199,6 +290,9 @@ def build_query(labels, language=None, updated_after=None):
     covers every label instead of one call per label (GitHub's secondary
     rate limits throttle burst velocity, not budget, and the old per-label
     loop died 12.5s into a cold run with zero verdicts).
+
+    `repos` is an optional list of owner/name strings; each one becomes a
+    repo: qualifier, which GitHub ORs together (the --topic path, #169).
 
     Raises ValueError for a label check_label() refuses, or a language
     check_language() refuses, rather than sending a query that searches
@@ -213,9 +307,11 @@ def build_query(labels, language=None, updated_after=None):
     if updated_after:
         parts.append(f"updated:>={updated_after}")
     if language:
-        check_language(language)
-        lang_part = f'"{language}"' if any(char.isspace() for char in language) else language
-        parts.append(f"language:{lang_part}")
+        parts.append(_language_part(language))
+    for name in repos or ():
+        if not _REPO_NAME_RE.fullmatch(name):
+            raise ValueError(f"repo {name!r} is not an owner/name pair")
+        parts.append(f"repo:{name}")
     return " ".join(parts)
 
 
@@ -423,12 +519,24 @@ class DiscoverResults(list):
     search_errors: [(label, error)] for label searches that failed during
     the per-label fallback; empty when the combined search succeeded, so
     callers can tell "partial results" apart from "everything worked".
+    topic_repos: how many repos the --topic repo search kept (None when no
+        topic was given), so callers can tell "no repo has this topic" apart
+        from "no issue passed verification".
     """
 
     def __init__(
-        self, items=(), *, errors=0, total=0, verified=0, search_errors=(), truncated=False
+        self,
+        items=(),
+        *,
+        errors=0,
+        total=0,
+        verified=0,
+        search_errors=(),
+        truncated=False,
+        topic_repos=None,
     ):
         super().__init__(items)
+        self.topic_repos = topic_repos
         self.errors = errors
         self.total = total
         self.verified = verified
@@ -461,6 +569,7 @@ def _pool_from_items(items, seen, limit):
 
 class _CandidatePool(list):
     truncated = False
+    topic_repos = None
 
 
 def _collect_candidates(labels, language, updated_after):
@@ -534,6 +643,97 @@ def _collect_candidates_per_label(labels, language, updated_after):
         # Every label failed: re-raise instead of returning an empty
         # success that looks like "no candidates found".
         raise checks.TakenError(search_errors[0][1])
+    return candidates, searched, search_errors
+
+
+def _repo_names(items):
+    """owner/name of each search/repositories row, deduplicated, in order.
+
+    A name that could not be a repo: qualifier is skipped, so a malformed
+    row can never add query syntax to the issue searches.
+    """
+    names = []
+    for item in items:
+        name = item.get("full_name") if isinstance(item, dict) else None
+        if isinstance(name, str) and _REPO_NAME_RE.fullmatch(name) and name not in names:
+            names.append(name)
+    return names
+
+
+def _search_topic_repos(topic, language, labels):
+    """Return (repos, total, truncated) for the repos carrying `topic`.
+
+    One search/repositories call through checks.gh_api, so it waits on the
+    same search pace as the issue searches. At most TOPIC_REPO_LIMIT repos,
+    in topic_repo_sort() order. truncated is True when the API reported
+    more repos than the cap kept.
+    """
+    query = build_repo_query(topic, language=language, labels=labels)
+    sort = topic_repo_sort(labels)
+    data = checks.gh_api(
+        "search/repositories",
+        {"q": query, "per_page": str(TOPIC_REPO_LIMIT), "sort": sort, "order": "desc"},
+    )
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise checks.TakenError("search/repositories returned an unexpected response")
+    repos = _repo_names(items)[:TOPIC_REPO_LIMIT]
+    total = data.get("total_count")
+    if not isinstance(total, int) or isinstance(total, bool):
+        total = None
+    truncated = bool(data.get("incomplete_results")) or (total is not None and total > len(repos))
+    return repos, total, truncated
+
+
+def _collect_topic_candidates(labels, language, updated_after, topic):
+    """Repos first, then their issues: the --topic search (issue #169).
+
+    One repo search finds up to TOPIC_REPO_LIMIT repos carrying the topic;
+    then one issue search per TOPIC_REPOS_PER_SEARCH of them, with repo:
+    qualifiers. Every search goes through checks.gh_api, so each one waits
+    out SEARCH_MIN_INTERVAL like the per-label fallback does. The issue
+    pages are merged freshest first before the pool is filled, the same
+    order the combined search gives.
+
+    A failed issue search is recorded in search_errors and the run keeps the
+    other batches; when every batch fails the first error is re-raised.
+    A failed repo search raises: without repos there is nothing to search.
+    Returns (candidates, searched, search_errors) like _collect_candidates.
+    """
+    repos, repo_total, repos_truncated = _search_topic_repos(topic, language, labels)
+    searched = [(f"topic:{topic}", len(repos), repo_total)]
+    candidates = _CandidatePool()
+    candidates.truncated = repos_truncated
+    candidates.topic_repos = len(repos)
+    if not repos:
+        return candidates, searched, []
+    label_text = ", ".join(labels)
+    pool_size = _verify_pool_size()
+    per_page = _combined_page_size(pool_size)
+    items = []
+    search_errors = []
+    pages = 0
+    total = 0
+    for start in range(0, len(repos), TOPIC_REPOS_PER_SEARCH):
+        batch = repos[start : start + TOPIC_REPOS_PER_SEARCH]
+        query = build_query(labels, language=language, updated_after=updated_after, repos=batch)
+        try:
+            page, page_total = checks.search_issues_page(query, per_page=per_page)
+        except checks.TakenError as exc:
+            where = f"repos {start + 1} to {start + len(batch)} of topic:{topic}"
+            search_errors.append((f"{label_text} in {where}", str(exc)))
+            continue
+        pages += 1
+        items.extend(page)
+        total = None if total is None or page_total is None else total + page_total
+        candidates.truncated |= getattr(page, "truncated", len(page) >= per_page)
+    if not pages:
+        raise checks.TakenError(search_errors[0][1])
+    items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
+    observed = _pool_from_items(items, set(), pool_size + 1)
+    candidates.extend(observed[:pool_size])
+    candidates.truncated |= len(observed) > pool_size
+    searched.append((label_text, len(items), total))
     return candidates, searched, search_errors
 
 
@@ -764,9 +964,15 @@ def discover(options=None):
         )
     updated_after = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
     labels = [options.label] if options.label else SEARCH_LABELS
-    candidates, searched, search_errors = _collect_candidates(
-        labels, options.language, updated_after
-    )
+    if options.topic:
+        # GitHub topics are lowercase and topic search ignores case.
+        candidates, searched, search_errors = _collect_topic_candidates(
+            labels, options.language, updated_after, options.topic.lower()
+        )
+    else:
+        candidates, searched, search_errors = _collect_candidates(
+            labels, options.language, updated_after
+        )
     if options.on_searched is not None:
         options.on_searched(searched)
 
@@ -785,6 +991,7 @@ def discover(options=None):
             verified=0,
             search_errors=search_errors,
             truncated=search_limited or total > 0,
+            topic_repos=getattr(candidates, "topic_repos", None),
         )
     if options.on_budget_warning is not None and candidates:
         for message in budget_warnings(checks.rate_limit_snapshot(), candidates, options.mode):
@@ -806,6 +1013,7 @@ def discover(options=None):
         total=total,
         verified=verified,
         search_errors=search_errors,
+        topic_repos=getattr(candidates, "topic_repos", None),
         truncated=(
             search_limited
             or verifier.stopped_early

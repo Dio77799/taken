@@ -134,6 +134,13 @@ def build_parser():
         help="discover: only consider repos in this language.",
     )
     parser.add_argument(
+        "--topic",
+        metavar="TOPIC",
+        default=None,
+        help="discover: only consider repos carrying this GitHub topic "
+        f"(searches up to {discover.TOPIC_REPO_LIMIT} matching repos, then their issues).",
+    )
+    parser.add_argument(
         "--min-contributors",
         type=_non_negative_int,
         default=0,
@@ -439,6 +446,13 @@ def _run_discover_command(parser, args):
             discover.check_language(args.language)
         except ValueError as exc:
             parser.error(f"argument --language: {exc}")
+    if args.topic is not None:
+        # GitHub topics are lowercase; topic search ignores case.
+        args.topic = args.topic.lower()
+        try:
+            discover.check_topic(args.topic)
+        except ValueError as exc:
+            parser.error(f"argument --topic: {exc}")
     if args.jobs < 1:
         # Usage error: exit 3 before _run_with_stats so the budget identity
         # probe (a gh call) never fires, as for unparseable targets.
@@ -588,6 +602,7 @@ def _discover_options(args, bar):
         limit=_effective_limit(args, 20),
         language=args.language,
         label=args.label,
+        topic=args.topic,
         min_contributors=args.min_contributors,
         me=args.me,
         jobs=args.jobs,
@@ -611,6 +626,15 @@ def _warn_search_errors(results):
 
 def _report_no_candidates(results):
     """Explain an empty candidate list; exit 3 when everything errored."""
+    if getattr(results, "topic_repos", None) == 0:
+        # The repo search came back empty: say so instead of blaming
+        # verification, which never ran.
+        print(
+            "no candidates: no repositories match the topic with the given "
+            "--language and label (check the topic name at https://github.com/topics)",
+            file=sys.stderr,
+        )
+        return 0
     errors = getattr(results, "errors", 0)
     total = getattr(results, "total", 0)
     if errors and errors == total:

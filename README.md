@@ -158,6 +158,19 @@ point (`milestoned: v1.0`); a closed one scores nothing and shows as
 `(closed)`. Candidates are verified in parallel (8 workers by default;
 `--jobs N` tunes it).
 
+To stay inside one domain, add `--topic` with a GitHub topic:
+
+    taken --discover --topic game --label "good first issue"
+
+GitHub's issue search ignores `topic:`, so discover first searches
+repositories carrying the topic (with `--language` when given), keeps 20, then
+searches their issues. Without `--label`, or with `good first issue` or
+`help wanted`, only repos with open issues under that label count, the ones
+with the most open `help wanted` issues first; with any other label, the most
+starred repos come first. That is one repository search plus two issue
+searches, paced like every other search. The topic is matched in lowercase,
+like GitHub does.
+
 Before verifying, discover checks your rate limit. When the pool may need more
 calls than you have left, it prints a warning to stderr with the estimate, the
 calls left and the reset time, then runs anyway: the estimate is an upper
